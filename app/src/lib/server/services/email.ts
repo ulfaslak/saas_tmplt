@@ -6,9 +6,17 @@
 import { env } from '$env/dynamic/private';
 import { Resend } from 'resend';
 import { logger } from '$lib/server/logger';
+import { sendViaSequenzy } from './sequenzy';
 
 const APP_NAME = env.APP_NAME ?? 'App';
 const FROM_ADDRESS = env.EMAIL_FROM_ADDRESS ?? `${APP_NAME} <noreply@example.com>`;
+
+function shouldUseSequenzy(): boolean {
+	const provider = env.EMAIL_PROVIDER?.toLowerCase();
+	if (provider === 'sequenzy') return true;
+	if (provider === 'resend') return false;
+	return Boolean(env.SEQUENZY_API_KEY && !env.AUTH_RESEND_KEY);
+}
 
 type InviteEmailParams = {
 	to: string;
@@ -19,8 +27,34 @@ type InviteEmailParams = {
 	expiresInDays: number;
 };
 
-/** Send a team-invite email. Throws when Resend itself fails; no-ops silently when key is missing. */
+/** Send a team-invite email. Throws when the provider fails; no-ops silently when key is missing. */
 export async function sendInviteEmail(params: InviteEmailParams): Promise<void> {
+	const subject = `${params.inviterName} invited you to join ${params.orgName} on ${APP_NAME}`;
+
+	if (shouldUseSequenzy()) {
+		if (!env.SEQUENZY_API_KEY) {
+			logger.warn(
+				{ to: params.to, inviteUrl: params.inviteUrl },
+				'sendInviteEmail: SEQUENZY_API_KEY unset — skipping email send (log shows intended recipient and link).'
+			);
+			return;
+		}
+
+		await sendViaSequenzy(
+			{
+				from: FROM_ADDRESS,
+				to: params.to,
+				subject,
+				html: renderInviteHtml(params)
+			},
+			{
+				apiKey: env.SEQUENZY_API_KEY,
+				apiUrl: env.SEQUENZY_API_URL
+			}
+		);
+		return;
+	}
+
 	if (!env.AUTH_RESEND_KEY) {
 		logger.warn(
 			{ to: params.to, inviteUrl: params.inviteUrl },
@@ -30,7 +64,6 @@ export async function sendInviteEmail(params: InviteEmailParams): Promise<void> 
 	}
 
 	const resend = new Resend(env.AUTH_RESEND_KEY);
-	const subject = `${params.inviterName} invited you to join ${params.orgName} on ${APP_NAME}`;
 
 	const { error } = await resend.emails.send({
 		from: FROM_ADDRESS,
